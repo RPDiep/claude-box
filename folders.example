@@ -1,0 +1,7 @@
+# Host folders Claude can see, mounted at the same path. One per line; ":ro" = read-only.
+# Everything else in ~ (incl. ~/.ssh keys, keyrings, browser profiles) stays invisible.
+# Copy this file to `folders` (ignored by git) and edit it; without `folders`, this file is used.
+# ~/Projects
+# ~/Downloads
+# ~/.venv
+# ~/.local/share/uv:ro

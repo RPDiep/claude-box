@@ -1,0 +1,8 @@
+[Unit]
+Description=Rebuild the Claude box image (Claude Desktop + Fedora updates)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/claude-box build

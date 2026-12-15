@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Claude
+Comment=Claude Desktop in a container, without SSH agent
+Exec=@CLAUDE_BOX@ %u
+Icon=claude-desktop
+Terminal=false
+Categories=Office;Development;
+MimeType=x-scheme-handler/claude;
+StartupWMClass=com.anthropic.Claude
+Actions=ssh-agent;
+
+[Desktop Action ssh-agent]
+Name=Claude (with SSH agent)
+Exec=@CLAUDE_BOX@ --ssh-agent

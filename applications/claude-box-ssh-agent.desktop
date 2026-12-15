@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Claude (SSH agent)
+Comment=Claude Desktop in a container, with your SSH agent (no private keys)
+Exec=@CLAUDE_BOX@ --ssh-agent
+Icon=claude-desktop
+Terminal=false
+Categories=Office;Development;
+StartupWMClass=com.anthropic.Claude

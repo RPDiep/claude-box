@@ -1,0 +1,122 @@
+#!/usr/bin/bash
+# Claude Desktop in a podman container with its own home; only the folders in
+# `folders` (or `folders.example`) are visible. The SSH agent is passed in per launch, or not.
+#
+#   claude-box                  start Claude without the SSH agent
+#   claude-box --ssh-agent      start Claude with the SSH agent (+ ssh config, known_hosts; no keys)
+#   claude-box claude://...     open a claude:// link (login); starts Claude if needed
+#   claude-box build            build or update the image (fresh Claude Desktop + Fedora updates)
+#   claude-box status           running? with or without agent? image version?
+#   claude-box stop             stop the container
+#   claude-box shell            shell in the running container
+set -euo pipefail
+
+BOXDIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"   # this repo: Containerfile, folders
+IMAGE=localhost/claude-box:latest
+NAME=claude-box
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/claude-box"
+BOXHOME="$DATA/home"
+RUN="/run/user/$(id -u)"
+APP=/opt/claude-desktop/claude-desktop
+FLAGS=(--password-store=gnome-libsecret --ozone-platform-hint=auto)
+
+# Launched from a .desktop entry there is no terminal: send errors to the journal
+# (journalctl --user -t claude-box-launcher) instead of losing them.
+[[ -t 2 ]] || exec 2> >(systemd-cat -t claude-box-launcher -p warning)
+# Launchers that don't expand %u pass it literally or as "": drop it.
+if (( $# )) && [[ -z "$1" || "$1" == %u ]]; then shift; fi
+
+die()    { echo "claude-box: $*" >&2; notify-send -a "Claude box" "Claude box" "$*" 2>/dev/null || true; exit 1; }
+running() { [[ "$(podman container inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" == true ]]; }
+
+build() {
+    podman build --pull=newer --build-arg CACHEBUST="$(date +%F)" -t "$IMAGE" "$BOXDIR"
+    podman image prune -f --filter "label=org.opencontainers.image.title=claude-box" >/dev/null || true
+    # Launcher icon on the host
+    local icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" c
+    c="$(podman create "$IMAGE")"
+    for size in 16x16 32x32 48x48 128x128 256x256; do
+        mkdir -p "$icons/$size/apps"
+        podman cp "$c:/usr/share/icons/hicolor/$size/apps/claude-desktop.png" "$icons/$size/apps/" 2>/dev/null || true
+    done
+    podman rm "$c" >/dev/null
+    echo "Claude Desktop $(podman run --rm --entrypoint cat "$IMAGE" /opt/claude-desktop/.deb-version)"
+}
+
+start() {   # start [--ssh-agent] [claude args...]
+    local agent=0
+    if [[ "${1:-}" == --ssh-agent ]]; then agent=1; shift; fi
+    podman image exists "$IMAGE" || build
+    mkdir -p "$BOXHOME/.ssh"; chmod 700 "$BOXHOME/.ssh"
+
+    local args=(
+        --rm --init --name "$NAME" --label "claude-box.ssh-agent=$agent"
+        --userns=keep-id --security-opt label=disable
+        --device /dev/dri --shm-size=1g
+        --hostname "$(hostname -s)-claude"
+        -v /etc/localtime:/etc/localtime:ro
+        -e LANG="${LANG:-en_US.UTF-8}" -e TZ="${TZ:-}"
+        -e HOME="$HOME" -e USER="$USER" -w "$HOME"
+        -v "$BOXHOME:$HOME"
+        --mount "type=tmpfs,destination=$RUN,tmpfs-mode=0700,chown=true"
+        -e XDG_RUNTIME_DIR="$RUN"
+        -e WAYLAND_DISPLAY="${WAYLAND_DISPLAY:?no Wayland session}" -v "$RUN/$WAYLAND_DISPLAY:$RUN/$WAYLAND_DISPLAY"
+        -e DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/bus" -v "$RUN/bus:$RUN/bus"
+        -e XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-}" -e XDG_SESSION_TYPE=wayland
+    )
+    [[ -S "$RUN/pipewire-0" ]] && args+=(-v "$RUN/pipewire-0:$RUN/pipewire-0")
+
+    local line path opt folders="$BOXDIR/folders"
+    [[ -f "$folders" ]] || folders="$BOXDIR/folders.example"
+    while read -r line; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        path="${line%%:*}"; opt=""; [[ "$line" == *:ro ]] && opt=":ro"
+        path="${path/#\~/$HOME}"
+        [[ -e "$path" ]] || { echo "claude-box: skipping missing $path" >&2; continue; }
+        args+=(-v "$path:$path$opt")
+    done < "$folders"
+
+    if (( agent )); then
+        [[ -S "${SSH_AUTH_SOCK:-}" ]] || die "no SSH agent socket (SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-unset})"
+        args+=(-v "$SSH_AUTH_SOCK:$RUN/ssh-agent.socket" -e SSH_AUTH_SOCK="$RUN/ssh-agent.socket")
+        # Host aliases and known hosts, read-only; private keys are never mounted.
+        for f in config conf.d known_hosts known_hosts.d; do
+            [[ -e "$HOME/.ssh/$f" ]] && args+=(-v "$(readlink -f "$HOME/.ssh/$f"):$HOME/.ssh/$f:ro")
+        done
+    fi
+
+    exec podman run "${args[@]}" "$IMAGE" "$APP" "${FLAGS[@]}" "$@"
+}
+
+case "${1:-}" in
+    build)  build ;;
+    stop)   podman stop -t 10 "$NAME" ;;
+    shell)  running || die "not running"; exec podman exec -it "$NAME" bash ;;
+    status)
+        if running; then
+            echo "running, SSH agent: $(podman container inspect -f '{{index .Config.Labels "claude-box.ssh-agent"}}' "$NAME" | sed 's/1/on/;s/0/off/')"
+        else
+            echo "not running"
+        fi
+        podman image exists "$IMAGE" \
+            && echo "image: Claude Desktop $(podman run --rm --entrypoint cat "$IMAGE" /opt/claude-desktop/.deb-version)" \
+            || echo "image: not built (claude-box build)"
+        ;;
+    claude://*)
+        if running; then
+            exec podman exec "$NAME" "$APP" "${FLAGS[@]}" --handle-uri "$1"
+        fi
+        start --handle-uri "$1"
+        ;;
+    ""|--ssh-agent)
+        if running; then
+            want=0; [[ "${1:-}" == --ssh-agent ]] && want=1
+            have="$(podman container inspect -f '{{index .Config.Labels "claude-box.ssh-agent"}}' "$NAME")"
+            [[ "$want" == "$have" ]] || die "Claude is already running with SSH agent $( ((have)) && echo on || echo off ). Quit it first (tray icon > Quit) to switch."
+            exec podman exec "$NAME" "$APP" "${FLAGS[@]}"   # brings the running window to the front
+        fi
+        start "$@"
+        ;;
+    -h|--help) sed -n '2,13s/^# \{0,1\}//p' "$0" ;;
+    *) die "unknown argument: $1 (see claude-box --help)" ;;
+esac
