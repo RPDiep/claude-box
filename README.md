@@ -10,8 +10,18 @@ Claude Desktop is downloaded from Anthropic's signed apt repo at build time; not
 
 ## Requirements
 
-- Linux with a Wayland session, podman (rootless), systemd user session
+The image is always Fedora, whatever your distro. The host needs:
+
+- Rootless podman 4 or newer
+- A Wayland session (X11-only sessions are not supported)
+- systemd with a user session, and the session D-Bus socket at `$XDG_RUNTIME_DIR/bus`
 - A Secret Service provider for the login token (GNOME Keyring, KWallet, ...)
+- xdg-desktop-portal, so links open in your host browser
+- Optional: PipeWire (audio), `notify-send` (error popups)
+
+Tested on Fedora Kinoite 45 (x86_64). Other distros should work if they meet the list above, but are untested.
+Ubuntu 24.04+ restricts unprivileged user namespaces through AppArmor, which may break Claude's
+Chromium sandbox inside the container.
 
 ## Files
 
